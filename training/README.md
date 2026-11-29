@@ -4,7 +4,7 @@ Ce dossier contient le script local d’entraînement de la classification par c
 
 ## Données
 
-Le script lit `manifest.csv` ainsi que les tableaux `.npy` préparés. Les données et les sorties d’entraînement doivent rester hors du dépôt Git. Les labels sont ceux du manifeste préparé. L’intensité de chaque coupe est mise à l’échelle par ses percentiles 1 et 99,5, puis l’image en niveaux de gris est répétée sur trois canaux pour les poids ImageNet.
+Le script lit `manifest.csv` ainsi que les tableaux `.npy` préparés. Les données et les sorties d’entraînement doivent rester hors du dépôt Git. Les labels sont ceux du manifeste préparé. Pour chaque patient, les bornes p1/p99,5 sont calculées sur les pixels FLAIR finis et strictement positifs de toutes ses coupes retenues; les mêmes bornes sont appliquées à chacune de ses coupes. Le fond/padding nul est exclu des statistiques. L’image normalisée en niveaux de gris est répétée sur trois canaux puis normalisée pour les poids ImageNet.
 
 ## Lancement
 
@@ -18,10 +18,10 @@ python .\training\train_classification.py `
   --epochs 12 --patience 4 --batch-size 8
 ```
 
-Le meilleur epoch est choisi selon l’AUC ROC de validation. Le seuil de décision est ensuite sélectionné sur la validation pour maximiser le F1. Le test interne n’est évalué qu’après le choix du modèle et du seuil.
+Le meilleur epoch est choisi selon l’AUC ROC de validation. Le seuil de décision est ensuite sélectionné sur la validation pour maximiser le F1. Le test interne n’est évalué qu’après le choix du modèle et du seuil. Les statistiques p1/p99,5 sont calculées séparément par examen, sans utiliser les labels ni apprendre de paramètres globaux sur validation/test.
 
 ## Sorties
 
 Le dossier de sortie contient les checkpoints (`*_best.pt`), l’historique d’entraînement, les prédictions par coupe et les métriques JSON. Ces fichiers peuvent contenir des identifiants pseudonymisés; gardez-les hors de Git et partagez-les selon les règles du projet.
 
-Les résultats de la première exécution sont consignés dans [results_summary.md](results_summary.md). Ils portent uniquement sur le test interne de Mendeley A; aucun résultat externe sur B n’est encore disponible.
+Les résultats mis à jour sont consignés dans [results_summary.md](results_summary.md). Ils portent uniquement sur le test interne de Mendeley A; aucun résultat externe sur B n’est encore disponible.

@@ -34,9 +34,11 @@ def seed_everything(seed: int) -> None:
 
 
 class SliceDataset(Dataset):
-    def __init__(self, rows: list[dict], root: Path):
+    def __init__(self, rows: list[dict], root: Path,
+                 patient_bounds: dict[tuple[str, str], tuple[float, float]]):
         self.rows = rows
         self.root = root
+        self.patient_bounds = patient_bounds
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -44,14 +46,12 @@ class SliceDataset(Dataset):
     def __getitem__(self, i: int):
         row = self.rows[i]
         image = np.load(self.root / row["image_path"]).astype(np.float32, copy=False)
-        fg = image > 0
-        vals = image[fg]
-        if vals.size:
-            lo, hi = np.percentile(vals, [1.0, 99.5])
-            if hi > lo:
-                image = np.clip((image - lo) / (hi - lo), 0, 1)
-            else:
-                image = np.zeros_like(image)
+        key = (row["dataset"], row["patient_id"])
+        lo, hi = self.patient_bounds[key]
+        if hi > lo:
+            image = np.clip((image - lo) / (hi - lo), 0, 1)
+            image[~np.isfinite(image)] = 0
+            image[image <= 0] = 0
         else:
             image = np.zeros_like(image)
         x = torch.from_numpy(np.ascontiguousarray(image)).unsqueeze(0).repeat(3, 1, 1)
@@ -235,8 +235,32 @@ def load_rows(path: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
-def make_loaders(root: Path, rows: list[dict], batch_size: int):
-    datasets = {s: SliceDataset([r for r in rows if r["split"] == s], root)
+def compute_patient_bounds(rows: list[dict], root: Path) -> dict[tuple[str, str], tuple[float, float]]:
+    """Compute robust intensity limits per patient, excluding zero background/padding."""
+    grouped: dict[tuple[str, str], list[dict]] = {}
+    for row in rows:
+        key = (row["dataset"], row["patient_id"])
+        grouped.setdefault(key, []).append(row)
+    bounds = {}
+    for key, patient_rows in grouped.items():
+        values = []
+        for row in patient_rows:
+            image = np.load(root / row["image_path"]).astype(np.float32, copy=False)
+            foreground = image[np.isfinite(image) & (image > 0)]
+            if foreground.size:
+                values.append(foreground)
+        if not values:
+            raise RuntimeError(f"Aucun pixel FLAIR de premier plan pour {key}.")
+        lo, hi = np.percentile(np.concatenate(values), [1.0, 99.5])
+        if not np.isfinite(lo) or not np.isfinite(hi):
+            raise RuntimeError(f"Bornes d'intensité invalides pour {key}.")
+        bounds[key] = (float(lo), float(hi))
+    return bounds
+
+
+def make_loaders(root: Path, rows: list[dict], batch_size: int,
+                 patient_bounds: dict[tuple[str, str], tuple[float, float]]):
+    datasets = {s: SliceDataset([r for r in rows if r["split"] == s], root, patient_bounds)
                 for s in ("train", "validation", "test_interne")}
     if any(len(datasets[s]) == 0 for s in datasets):
         raise RuntimeError("Le manifeste doit contenir train, validation et test_interne.")
@@ -290,8 +314,9 @@ def metrics(y: np.ndarray, p: np.ndarray, threshold: float) -> dict:
     }
 
 
-def train_one(name: str, args, rows: list[dict], device: torch.device) -> dict:
-    loaders = make_loaders(args.data_dir, rows, args.batch_size)
+def train_one(name: str, args, rows: list[dict], device: torch.device,
+              patient_bounds: dict[tuple[str, str], tuple[float, float]]) -> dict:
+    loaders = make_loaders(args.data_dir, rows, args.batch_size, patient_bounds)
     model = build_model(name, not args.no_pretrained).float().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     loss_fn = nn.BCEWithLogitsLoss()
@@ -337,6 +362,17 @@ def train_one(name: str, args, rows: list[dict], device: torch.device) -> dict:
     yt, pt, meta = infer(model, loaders["test_interne"], device)
     test_metrics = metrics(yt, pt, threshold)
     yv_metrics = metrics(yv, pv, threshold)
+    checkpoint.update({
+        "threshold": threshold,
+        "preprocessing_id": "patient_percentile_1_99_5_v2",
+        "intensity_normalization": {
+            "method": "per-patient p1-p99.5 scaling to [0, 1]",
+            "statistics_scope": "all retained prepared FLAIR slices for that patient",
+            "statistics_pixels": "finite intensities > 0; zero background/padding excluded",
+            "apply_same_bounds_to_every_slice": True,
+        },
+    })
+    torch.save(checkpoint, best_path)
     with (args.output_dir / f"{name}_history.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=history[0].keys())
         w.writeheader(); w.writerows(history)
@@ -350,6 +386,8 @@ def train_one(name: str, args, rows: list[dict], device: torch.device) -> dict:
                         "decision": int(p >= threshold)})
     summary = {
         "model": name, "pretrained_imagenet": not args.no_pretrained,
+        "preprocessing_id": "patient_percentile_1_99_5_v2",
+        "intensity_normalization": "Per-patient p1-p99.5 from all retained prepared slices; finite foreground values > 0; same bounds for every slice.",
         "best_epoch_by_validation_auc": best_epoch,
         "best_validation_auc_roc": best_auc,
         "threshold_selected_on_validation_by_f1": threshold,
@@ -392,9 +430,11 @@ def main():
     seed_everything(args.seed)
     torch.set_num_threads(min(12, os.cpu_count() or 4))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    patient_bounds = compute_patient_bounds(rows, args.data_dir)
+    print(f"Computed per-patient intensity bounds for {len(patient_bounds)} patients.", flush=True)
     print(f"Device: {device}; train/val/test slices: " + "/".join(
         str(sum(r['split'] == s for r in rows)) for s in ("train", "validation", "test_interne")), flush=True)
-    summaries = [train_one(name, args, rows, device) for name in args.models]
+    summaries = [train_one(name, args, rows, device, patient_bounds) for name in args.models]
     (args.output_dir / "comparison.json").write_text(
         json.dumps(summaries, ensure_ascii=False, indent=2), encoding="utf-8")
     print("Saved summaries to", args.output_dir, flush=True)

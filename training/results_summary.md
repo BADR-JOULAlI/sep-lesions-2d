@@ -1,27 +1,32 @@
-# Résultats — Classification sur Mendeley A
+# Résultats — Classification A avec normalisation par patient (v2)
 
 ## Protocole
 
-- 60 paires FLAIR/masque auditées; 9 patients hors du split axial, selon la configuration de préparation; 51 patients utilisables.
-- Split par patient : 36 entraînement, 8 validation, 7 test interne.
-- 1 210 coupes préparées au total : 863 train, 191 validation, 156 test interne.
-- ResNet-18 et DenseNet-121 initialisés avec les poids ImageNet.
-- Meilleur epoch sélectionné sur l’AUC ROC de validation; seuil choisi sur la validation en maximisant le F1.
-- Les métriques ci-dessous sont mesurées une seule fois sur le test interne. IC à 95 % calculés par bootstrap des patients (3 000 réplications; n = 7 patients).
+- Jeu A : Mendeley MS. 60 dossiers audités; 9 acquisitions déclarées non axiales ont été exclues par la préparation; 51 patients retenus. L’exclusion des 9 a été documentée visuellement mais reste à faire valider par le groupe.
+- Split avant découpage, par patient : 36 entraînement, 8 validation, 7 test interne.
+- 1 210 coupes 2D préparées : 863 train, 191 validation, 156 test interne; 642 positives et 568 négatives au total.
+- Prétraitement d’intensité : pour chaque patient, calcul de p1 et p99,5 sur les intensités FLAIR finies et > 0 de toutes ses coupes retenues; les mêmes bornes sont appliquées à toutes ses coupes. Les pixels de fond/padding nuls sont exclus des statistiques. Les bornes sont calculées séparément pour chaque patient, sans labels et sans apprentissage de paramètres globaux.
+- ResNet-18 et DenseNet-121 initialisés avec les poids ImageNet. Meilleur epoch selon l’AUC ROC de validation; seuil choisi sur la validation en maximisant le F1.
+- RTX 5070 Laptop GPU; graine 42.
+- IC à 95 % par bootstrap patient (3 000 réplications; 7 patients au test interne).
 
 ## Test interne
 
-| Modèle | Seuil | Exactitude | Précision | Rappel | Spécificité | F1 | AUC ROC (IC 95 % patient) | AUC PR | VP | FP | FN | VN |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| ResNet-18 | 0,39 | 0,840 | 0,765 | 0,974 | 0,709 | 0,857 | 0,923 (0,877–0,968) | 0,919 | 75 | 23 | 2 | 56 |
-| DenseNet-121 | 0,60 | 0,859 | 0,789 | 0,974 | 0,747 | 0,872 | 0,972 (0,962–0,986) | 0,970 | 75 | 20 | 2 | 59 |
+| Modèle | Epoch retenu | Seuil validation | Exactitude | Précision | Rappel | Spécificité | F1 | AUC ROC (IC 95 % patient) | AUC PR |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ResNet-18 | 1 | 0,32 | 0,833 | 0,768 | 0,948 | 0,722 | 0,849 | 0,938 (0,894–0,972) | 0,942 |
+| DenseNet-121 | 2 | 0,71 | 0,904 | 0,919 | 0,883 | 0,924 | 0,901 | 0,970 (0,946–0,990) | 0,964 |
 
-## Interprétation prudente
+Les seuils proviennent uniquement de la validation A. Le test interne comporte 156 coupes de seulement sept patients; les coupes d’un patient ne sont pas indépendantes. Les intervalles ont été calculés par rééchantillonnage des patients et restent incertains avec ce petit effectif. DenseNet-121 est meilleur sur ce test interne, sans que cela démontre une généralisation externe.
 
-DenseNet-121 obtient de meilleurs scores sur ce split interne; les deux modèles ont le même rappel au seuil validé, avec deux faux négatifs chacun. Le test ne comprend que sept patients : les coupes d’un même patient ne sont pas des observations indépendantes, et les intervalles restent très incertains avec si peu de patients. Ces résultats sont exploratoires et ne démontrent pas une performance clinique ni une généralisation externe.
+## Statut et limites
 
-Le jeu B n’a pas été évalué. Il faudra confirmer qu’il correspond bien au jeu indépendant demandé par le professeur (MSSEG-1) avant de rapporter une généralisation.
+- Les checkpoints v2 remplacent la version précédente normalisée par coupe dans le dépôt modèle Hugging Face.
+- Aucun patient, masque, volume, identifiant pseudonymisé ou prédiction par coupe n’est publié.
+- Le jeu B n’a pas été évalué; les seuils et modèles doivent rester figés avant le test externe.
+- La normalisation est par patient, mais repose sur les pixels FLAIR > 0 des coupes préparées (pas sur un masque cérébral expert). Les images Mendeley sont avec crâne, MSLesSeg est fourni sans crâne : ce décalage doit être documenté et évalué.
+- Les 9 exclusions d’orientation restent à faire valider par le groupe avant le rapport final.
 
-## Fichiers de sortie
+## Fichiers locaux
 
-Les checkpoints, prédictions complètes et fichiers JSON sont enregistrés hors du dépôt, dans `classification_runs_gpu`. Les tableaux de prédictions ne doivent pas être publiés avec des données médicales.
+Les checkpoints, métriques JSON, historiques et prédictions internes restent dans un dossier local hors du dépôt Git. Les fichiers de prédictions internes contiennent des IDs pseudonymisés et ne doivent pas être publiés.
